@@ -10,7 +10,7 @@ The feed values 1 PXS at the price of one Big Mac in the country the feeder runs
 
 ## Currency agnostic
 
-No currency is privileged. The Big Mac is priced in the **local currency** of its country (6.99 EUR in Germany, 500 JPY in Japan, 5,700 KRW in South Korea), and PIXA is valued on **any market**, in whatever currency that market quotes it (USDT on Coinstore today). When the two currencies differ, the PIXA fair value is converted into the Big Mac's currency at today's rate. N is a pure ratio of a Big Mac to PIXA: routing it through USD, CHF or EUR gives the same result. The chain's median across witnesses then aims PXS at a world-median Big Mac.
+No currency is privileged. The Big Mac is priced in the **local currency** of its country (6.99 EUR in Germany, 500 JPY in Japan, 5,700 KRW in South Korea), and PIXA is valued on **any market**, in whatever currency that market quotes it (USDT on Coinstore, HIVE on the Pixa Markets pool). When the two currencies differ, the PIXA fair value is converted into the Big Mac's currency at today's rate. N is a pure ratio of a Big Mac to PIXA: routing it through USD, CHF or EUR gives the same result. The chain's median across witnesses then aims PXS at a world-median Big Mac.
 
 Stablecoins count as the fiat they track (USDT, USDC, FDUSD, DAI… → USD; EURC, EURT → EUR; XCHF, ZCHF → CHF). FX rates come from the ECB reference rates via [Frankfurter](https://frankfurter.dev) (about 30 currencies) and, for the other Big Mac currencies (ARS, EGP, VND, PKR, UAH…), from [ExchangeRate-API](https://www.exchangerate-api.com) ([Rates By Exchange Rate API](https://www.exchangerate-api.com)). Neither needs a key. The last good rate is reused for up to `--fx-max-age` if both are down.
 
@@ -66,7 +66,22 @@ The last trade is not a price. On a thin book, a single 1-PIXA market order can 
 2. **Impact mid.** The average of the two impact prices.
 3. **Bounded by the spread.** The impact mid is held between the best bid and the best ask, since a fair price outside the spread could be traded against at once. This also keeps a thin side, such as a few asks far above the market, from dragging the value away.
 
-The book must be two-sided and not crossed, and its spread must be at most `--max-spread` of the mid (default 25 %). Otherwise there is no fair value. With several `--pair` markets, each is converted into the Big Mac's currency and the median is used.
+The book must be two-sided and not crossed, and its spread must be at most `--max-spread` of the mid (default 25 %). Otherwise there is no fair value. With several `--pair` markets, each is converted into the Big Mac's currency and the median is used. A market that gives no fair value in a round is left out of it, so the feed carries on from the other ones.
+
+## Markets
+
+By default the feed reads two markets: `coinstore:PIXAUSDT` and `pixamarkets:WPIXA:SWAP.HIVE`. When both give a fair value, the feed uses their median, which for two markets is their average. When one fails, the other is used alone, and the log says why the first was left out.
+
+**Coinstore** (`coinstore:SYMBOL`) is read from its public order book, as described above.
+
+**Pixa Markets** (`pixamarkets:WPIXA:SWAP.HIVE`) is the WPIXA / SWAP.HIVE pool on Hive Engine, as [Pixa Markets](https://pixa.markets) reports it in `/api/pools`. WPIXA is PIXA wrapped on Hive Engine, so it counts as one PIXA only while the bridge (`/api/bridge`) reports it open and covered by native PIXA reserves. A closed or uncovered bridge, a failed Hive Engine reading, or a reading more than 15 minutes old leaves the market out of the round.
+
+A pool has no order book, so its fair value is read from its trades:
+
+1. **The day's VWAP**, the SWAP.HIVE exchanged over the WPIXA traded in the last 24 hours, when the day is complete and at least `--impact-size` PIXA traded. A single small swap cannot set it.
+2. **Otherwise the pool's spot price**, its SWAP.HIVE reserve over its WPIXA reserve. Moving it takes real capital against the reserves, and arbitrage brings it back.
+
+SWAP.HIVE is redeemable one for one for HIVE. HIVE is valued at Hive's median price in HBD (`condenser_api.get_current_median_history_price`, from the first `--hive-rpc` node that answers), counting one HBD as one USD as Hive does. The result is a PIXA price in USD, converted to the Big Mac's currency like any other.
 
 If no market gives a fair value, nothing is published for that round, and the chain keeps the witness's previous feed. `--token-price` can set a placeholder for the time before a listing. It is off by default.
 
@@ -83,7 +98,7 @@ No country stands in for another. If the country has no row in `latest.csv`, or 
 Then every hour it:
 
 1. reads that country's pick-up price and currency from [`latest.csv`](latest.csv) on the `main` branch of this repository. If the file cannot be fetched, the feed uses the last copy it fetched, and before any fetch succeeded, the copy built into the binary;
-2. reads the PIXA fair value from each market (`coinstore:PIXAUSDT` by default);
+2. reads the PIXA fair value from each market (`coinstore:PIXAUSDT` and `pixamarkets:WPIXA:SWAP.HIVE` by default);
 3. converts it into the Big Mac's currency if needed;
 4. publishes `1.000 PXS = <Big Mac price / PIXA fair value> PIXA` for each witness.
 
@@ -125,8 +140,10 @@ Run this before switching from v1.3.0: if your country has no row yet, the outpu
 | `--country` | detected from IP | Country whose Big Mac price to use: ISO 3166 code (`CN`, `CHN`), or `EUZ` for the median of the euro area countries in the price file |
 | `--bigmac-price` | | Pick-up price of a Big Mac with its currency, e.g. `"7.30 CHF"`; overrides `--country` and the price file |
 | `--bigmac-url` | `latest.csv` on this repository's `main` | Price file; empty uses only the copy built into the binary |
-| `--pair` | `coinstore:PIXAUSDT` | PIXA market(s), repeatable or comma-separated: `coinstore:SYMBOL`, or `coinstore:SYMBOL:QUOTE` when the quote currency cannot be read from the symbol |
-| `--impact-size` | `1000` | Order size in PIXA used to read the fair value; `0` = mid of the best bid and ask |
+| `--pair` | `coinstore:PIXAUSDT,pixamarkets:WPIXA:SWAP.HIVE` | PIXA market(s), repeatable or comma-separated: `coinstore:SYMBOL`, `coinstore:SYMBOL:QUOTE` when the quote currency cannot be read from the symbol, or `pixamarkets:WPIXA:SWAP.HIVE` |
+| `--pixa-markets-url` | `https://pixa.markets` | Pixa Markets base URL, for the `pixamarkets` market |
+| `--hive-rpc` | `https://api.hive.blog,https://api.openhive.network,https://api.deathwing.me` | Hive nodes, tried in order, for Hive's median HIVE price |
+| `--impact-size` | `1000` | Order size in PIXA used to read the fair value; `0` = mid of the best bid and ask. On Pixa Markets, the least PIXA traded in 24 hours for the VWAP to be used |
 | `--max-spread` | `0.25` | Widest spread, relative to the mid, at which a book has a fair value; `0` disables |
 | `--token-price` | `0` (off) | Placeholder PIXA price, used only when no market gives a fair value |
 | `--token-currency` | `USD` | Currency of `--token-price` |
@@ -136,6 +153,11 @@ Run this before switching from v1.3.0: if your country has no row yet, the outpu
 | `--interval` | `1h` | How often to publish |
 | `--once` | `false` | Publish once and exit |
 | `--dry-run` | `false` | Compute and log the feed without broadcasting; no key needed |
+
+## Unreleased
+
+- PIXA is also valued on the Pixa Markets WPIXA / SWAP.HIVE pool, and the default `--pair` reads both Coinstore and Pixa Markets. With both answering the feed uses their average; with one down, the other alone. To keep the old behaviour, pass `--pair=coinstore:PIXAUSDT`.
+- `--pixa-markets-url` and `--hive-rpc`.
 
 ## Changes in v1.4.0
 
@@ -162,4 +184,4 @@ go test ./...
 
 `latest.csv` is built into the binary, so a new price reaches witnesses in two ways: at once through the published file, and with the next release as the built-in copy.
 
-`chain.go` holds the transaction building, signing and broadcast; `bigmac.go` the price file and the Big Mac price; `market.go` the order book and fair value; `fx.go` the currency conversion; `feed.go` the ratio; `main.go` wires them.
+`chain.go` holds the transaction building, signing and broadcast; `bigmac.go` the price file and the Big Mac price; `market.go` the order book and fair value; `pixamarkets.go` the Pixa Markets pool; `fx.go` the currency conversion; `feed.go` the ratio; `main.go` wires them.
