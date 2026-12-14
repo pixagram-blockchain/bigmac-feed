@@ -1,0 +1,88 @@
+# Builds the Docker image witnesses run (pixarex/bigmac-feed), checks it, and publishes it.
+#
+#   a pull request or a push to main   runs the tests, builds the image and dry-runs it against the
+#                                      live markets; pushes nothing
+#   a published release (tag vX.Y.Z)   the same, then pushes pixarex/bigmac-feed:vX.Y.Z and moves
+#                                      `latest` to it (a pre-release does not move `latest`)
+#   run by hand                        the same; pushes only when asked
+#
+# Pushing needs two secrets, of this repository or of the organization:
+#   DOCKERHUB_USERNAME   a Docker Hub account that can write to pixarex/bigmac-feed
+#   DOCKERHUB_TOKEN      an access token of that account (Read & Write)
+name: Docker image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Push the image to Docker Hub as pixarex/bigmac-feed:<tag of this ref>
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: pixarex/bigmac-feed
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build the image
+        run: docker build -t "$IMAGE:build" .
+
+      # The image as witnesses run it, against the live markets, Big Mac prices and FX rates. It fails
+      # only when no market gives PIXA a fair value: then a release would publish nothing either.
+      - name: Dry run against the live markets
+        run: |
+          set -o pipefail
+          docker run --rm "$IMAGE:build" --dry-run --once --country=US --witness=initminer 2>&1 | tee dry-run.log
+          { echo '### Dry run'; echo '```'; cat dry-run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push to Docker Hub
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.push)
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          MOVE_LATEST: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$GITHUB_REF_NAME is not a release tag vX.Y.Z: nothing was pushed."
+            exit 1
+          fi
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::The secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not set: nothing was pushed."
+            exit 1
+          fi
+          echo "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker tag "$IMAGE:build" "$IMAGE:$GITHUB_REF_NAME"
+          docker push "$IMAGE:$GITHUB_REF_NAME"
+          echo "Pushed $IMAGE:$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$MOVE_LATEST" = true ]; then
+            docker tag "$IMAGE:build" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+            echo "Moved $IMAGE:latest to $GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          docker logout

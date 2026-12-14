@@ -115,7 +115,7 @@ Every network request times out after 60 s. A failed round is logged and retried
 ```bash
 docker run -d --name bigmac-feed --restart unless-stopped \
   -e WITNESS_WIF=<active key> \
-  pixarex/bigmac-feed:v1.4.0 \
+  pixarex/bigmac-feed:v1.5.0 \
   --witness=<witness name>
 ```
 
@@ -124,10 +124,10 @@ Add `--country=DE` (or any other country code) to use a fixed country instead of
 To see what would be published without broadcasting (no key needed):
 
 ```bash
-docker run --rm pixarex/bigmac-feed:v1.4.0 --dry-run --once --witness=<witness name>
+docker run --rm pixarex/bigmac-feed:v1.5.0 --dry-run --once --witness=<witness name>
 ```
 
-Run this before switching from v1.3.0: if your country has no row yet, the output says so, and you need `--bigmac-price`.
+Run this before switching from v1.3.0: if your country has no row yet, the output says so, and you need `--bigmac-price`. It also shows which markets answered.
 
 ## Options
 
@@ -154,7 +154,7 @@ Run this before switching from v1.3.0: if your country has no row yet, the outpu
 | `--once` | `false` | Publish once and exit |
 | `--dry-run` | `false` | Compute and log the feed without broadcasting; no key needed |
 
-## Unreleased
+## Changes in v1.5.0
 
 - PIXA is also valued on the Pixa Markets WPIXA / SWAP.HIVE pool, and the default `--pair` reads both Coinstore and Pixa Markets. With both answering the feed uses their average; with one down, the other alone. To keep the old behaviour, pass `--pair=coinstore:PIXAUSDT`.
 - `--pixa-markets-url` and `--hive-rpc`.
@@ -181,6 +181,8 @@ Run this before switching from v1.3.0: if your country has no row yet, the outpu
 docker build -t bigmac-feed .
 go test ./...
 ```
+
+Publishing a GitHub release tagged `vX.Y.Z` builds the image, dry-runs it against the live markets and pushes `pixarex/bigmac-feed:vX.Y.Z`, moving `latest` to it ([`.github/workflows/docker-image.yml`](.github/workflows/docker-image.yml)). It needs the secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
 
 `latest.csv` is built into the binary, so a new price reaches witnesses in two ways: at once through the published file, and with the next release as the built-in copy.
 
