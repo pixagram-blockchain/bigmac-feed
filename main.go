@@ -40,7 +40,9 @@ func main() {
 
 	// PIXA
 	var pairs pairList
-	flag.Var(&pairs, "pair", "PIXA market(s) to value PIXA on, repeatable or comma-separated: coinstore:SYMBOL or coinstore:SYMBOL:QUOTE (default "+defaultPair+"). Several markets → median.")
+	flag.Var(&pairs, "pair", "PIXA market(s) to value PIXA on, repeatable or comma-separated: coinstore:SYMBOL, coinstore:SYMBOL:QUOTE or pixamarkets:WPIXA:SWAP.HIVE (default "+defaultPair+"). Several markets → median; a market that fails is left out of the round.")
+	pixaMarketsFlag := flag.String("pixa-markets-url", defaultPixaMarketsURL, "Pixa Markets base URL, for the pixamarkets pair")
+	hiveRPC := flag.String("hive-rpc", strings.Join(defaultHiveNodes, ","), "Hive node(s), comma-separated, tried in order for Hive's median HIVE price (values SWAP.HIVE on the pixamarkets pair)")
 	impactSize := flag.Float64("impact-size", 1000, "Order size in PIXA used to read the fair value from the order book; 0 = plain mid of the best bid and ask")
 	maxSpread := flag.Float64("max-spread", 0.25, "Widest bid/ask spread, relative to the mid, at which a book still has a fair value (0.25 = 25%); 0 disables")
 	tokenPrice := flag.Float64("token-price", 0, "Placeholder PIXA price, used only when no market gives a fair value (e.g. before a listing); 0 = off, the round fails instead")
@@ -128,6 +130,13 @@ func main() {
 	}
 
 	// --- PIXA markets ---
+	pixaMarketsURL = *pixaMarketsFlag
+	hiveNodes = nil
+	for _, node := range splitList(*hiveRPC) {
+		if node != "" {
+			hiveNodes = append(hiveNodes, node)
+		}
+	}
 	if len(pairs) == 0 {
 		pairs.Set(defaultPair)
 	}

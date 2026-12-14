@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	defaultPair       = "coinstore:PIXAUSDT"
+	defaultPair       = "coinstore:PIXAUSDT,pixamarkets:WPIXA:SWAP.HIVE"
 	coinstoreDepthURL = "https://api.coinstore.com/api/v1/market/depth/"
 	coinstoreDepth    = 100 // order book levels requested per side
 )
@@ -152,12 +152,19 @@ func inferQuote(symbol string) string {
 //
 //	coinstore:PIXAUSDT          Coinstore spot order book, quote inferred (USDT)
 //	coinstore:PIXAEUR:EUR       … with an explicit quote currency
+//	pixamarkets:WPIXA:SWAP.HIVE the WPIXA / SWAP.HIVE pool reported by Pixa Markets
+//	                            (pixa.markets also works as the venue name)
 func parsePair(spec string) (market, error) {
 	kind, rest, ok := strings.Cut(strings.TrimSpace(spec), ":")
 	if !ok {
-		return nil, fmt.Errorf("pair %q: expected venue:SYMBOL, e.g. %s", spec, defaultPair)
+		return nil, fmt.Errorf("pair %q: expected venue:SYMBOL, e.g. coinstore:PIXAUSDT", spec)
 	}
 	switch strings.ToLower(kind) {
+	case "pixamarkets", "pixa.markets", "pixa-markets":
+		if pool := strings.ToUpper(strings.TrimSpace(rest)); pool != pixaMarketsPool {
+			return nil, fmt.Errorf("pair %q: Pixa Markets has one PIXA market, %s", spec, pixaMarketsPool)
+		}
+		return newPixaMarketsMarket(), nil
 	case "coinstore":
 		symbol, quote, _ := strings.Cut(rest, ":")
 		symbol = strings.ToUpper(strings.TrimSpace(symbol))
@@ -173,7 +180,7 @@ func parsePair(spec string) (market, error) {
 		}
 		return coinstoreMarket{symbol: symbol, quote: quote, baseURL: coinstoreDepthURL}, nil
 	}
-	return nil, fmt.Errorf("pair %q: unknown venue %q (supported: coinstore)", spec, kind)
+	return nil, fmt.Errorf("pair %q: unknown venue %q (supported: coinstore, pixamarkets)", spec, kind)
 }
 
 // --- Coinstore ---
