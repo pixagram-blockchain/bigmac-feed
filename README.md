@@ -41,7 +41,7 @@ The rules:
 - **The burger on its own**, never the menu or meal. In France that is the Big Mac under "Nos produits à l'unité".
 - **The price a customer pays**, taxes included where the country shows prices that way.
 - **A source someone else can check**: McDonald's own price list or announcement, a count of restaurant prices that says how it was made, a press report of a restaurant price, a price a witness read in the McDonald's app or at the counter, with the place and the day, or, for a country nobody has read yet, The Economist's latest Big Mac index.
-- **No row without a source.** A country nobody has a pick-up price for is left out, and no other country's price stands in for it.
+- **No row without a source.** A country nobody has a pick-up price for is left out of the file, and no other country's price is written in for it. The feed estimates its price at run time instead (see [Countries and territories without a row](#countries-and-territories-without-a-row)).
 
 `go test ./...` checks both files against these rules.
 
@@ -56,7 +56,7 @@ Then either:
 - [open a price report](https://github.com/pixagram-blockchain/bigmac-feed/issues/new?template=price.yml): a short form for the country, the restaurants, the prices and the day; or
 - open a pull request that adds or updates your country's row in `latest.csv`, with the restaurant, the day and the price in `sources`, and run `go test ./...`.
 
-Until your country has a row, state your price to the feed yourself with `--bigmac-price`.
+Until your country has a row, the feed uses an estimate from its region; to use the price you pay instead, state it with `--bigmac-price`.
 
 ## Fair value, not the last trade
 
@@ -90,10 +90,20 @@ If no market gives a fair value, nothing is published for that round, and the ch
 The feeder picks the Big Mac:
 
 1. `--bigmac-price`, if set (a price you observe yourself, e.g. `"7.30 CHF"`);
-2. otherwise the row of `--country`, if set;
-3. otherwise the row of the country of the server's public IP, looked up via [ipinfo.io](https://ipinfo.io).
+2. otherwise the country of `--country`, if set;
+3. otherwise the country or territory of the server's public IP, looked up via [ipinfo.io](https://ipinfo.io), then [ipwho.is](https://ipwho.is) and [country.is](https://country.is) if the one before does not answer.
 
-No country stands in for another. If the country has no row in `latest.csv`, or the server's country cannot be told, the round fails with a message saying so, nothing is published, and the chain keeps the witness's previous feed. `--country=EUZ` asks for the euro area as a whole: the median of the euro area countries that have a row.
+For that country it uses its row in `latest.csv`, or, if it has none, an estimate (below). If the server's country cannot be told, the round fails with a message saying so, nothing is published, and the chain keeps the witness's previous feed. `--country=EUZ` asks for the euro area as a whole: the median of the euro area countries that have a row.
+
+### Countries and territories without a row
+
+The feed runs in any country or territory, in its own currency. For one with no row in `latest.csv`, it estimates the Big Mac price from its neighbours:
+
+1. **The currency** is the one ISO 4217 assigns to the territory: XOF in Senegal, DKK in Greenland, USD in Puerto Rico, EUR in Montenegro.
+2. **The neighbours** are the countries with a row in its [UN M49](https://unstats.un.org/unsd/methodology/m49/) sub-region (Western Africa, Southern Europe, …). With fewer than three there, the search widens to the intermediate region (Latin America and the Caribbean, Sub-Saharan Africa), then the continent, then the world.
+3. **The estimate** is the median of the neighbours' prices, each converted into the territory's currency at today's rate. A neighbour whose currency has no rate is left out, but three must remain. If there is no rate into the territory's own currency (North Korea's KPW), the estimate is in USD: the feed is a ratio, so this does not change it.
+
+The estimate is computed once a day and logged as one, for example `Big Mac in ME (estimate: median of ES, GR, HR, IT, PT, SI in Southern Europe) = 5.225 EUR`, or `median of 70 countries in the world` when the region is wider than eight. It never goes into `latest.csv`: a reported price replaces it as soon as its row is published, so [report yours](#reporting-a-price). `--estimate=false` turns it off, and a country without a row then fails the round as in v1.4.0 and v1.5.0.
 
 Then every hour it:
 
@@ -115,7 +125,7 @@ Every network request times out after 60 s. A failed round is logged and retried
 ```bash
 docker run -d --name bigmac-feed --restart unless-stopped \
   -e WITNESS_WIF=<active key> \
-  pixarex/bigmac-feed:v1.5.0 \
+  pixarex/bigmac-feed:v1.6.0 \
   --witness=<witness name>
 ```
 
@@ -124,10 +134,10 @@ Add `--country=DE` (or any other country code) to use a fixed country instead of
 To see what would be published without broadcasting (no key needed):
 
 ```bash
-docker run --rm pixarex/bigmac-feed:v1.5.0 --dry-run --once --witness=<witness name>
+docker run --rm pixarex/bigmac-feed:v1.6.0 --dry-run --once --witness=<witness name>
 ```
 
-Run this before switching from v1.3.0: if your country has no row yet, the output says so, and you need `--bigmac-price`. It also shows which markets answered.
+It shows the detected country, its Big Mac price (and whether that is an estimate), and which markets answered.
 
 ## Options
 
@@ -139,6 +149,7 @@ Run this before switching from v1.3.0: if your country has no row yet, the outpu
 | `--chain-id` | read from `--rpc` | Chain ID in hex |
 | `--country` | detected from IP | Country whose Big Mac price to use: ISO 3166 code (`CN`, `CHN`), or `EUZ` for the median of the euro area countries in the price file |
 | `--bigmac-price` | | Pick-up price of a Big Mac with its currency, e.g. `"7.30 CHF"`; overrides `--country` and the price file |
+| `--estimate` | `true` | For a country or territory with no row, estimate the price from its region (see above); `false` fails the round instead |
 | `--bigmac-url` | `latest.csv` on this repository's `main` | Price file; empty uses only the copy built into the binary |
 | `--pair` | `coinstore:PIXAUSDT,pixamarkets:WPIXA:SWAP.HIVE` | PIXA market(s), repeatable or comma-separated: `coinstore:SYMBOL`, `coinstore:SYMBOL:QUOTE` when the quote currency cannot be read from the symbol, or `pixamarkets:WPIXA:SWAP.HIVE` |
 | `--pixa-markets-url` | `https://pixa.markets` | Pixa Markets base URL, for the `pixamarkets` market |
@@ -153,6 +164,11 @@ Run this before switching from v1.3.0: if your country has no row yet, the outpu
 | `--interval` | `1h` | How often to publish |
 | `--once` | `false` | Publish once and exit |
 | `--dry-run` | `false` | Compute and log the feed without broadcasting; no key needed |
+
+## Changes in v1.6.0
+
+- Every country and territory gets a Big Mac price in its own currency. One without a row in `latest.csv` is estimated as the median of its region's rows, converted at today's rate; before, the round failed and the witness had to set `--bigmac-price`. `--estimate=false` keeps the old behaviour.
+- The server's country is also looked up on ipwho.is and country.is when ipinfo.io does not answer.
 
 ## Changes in v1.5.0
 
@@ -186,4 +202,4 @@ Publishing a GitHub release tagged `vX.Y.Z` builds the image, dry-runs it agains
 
 `latest.csv` is built into the binary, so a new price reaches witnesses in two ways: at once through the published file, and with the next release as the built-in copy.
 
-`chain.go` holds the transaction building, signing and broadcast; `bigmac.go` the price file and the Big Mac price; `market.go` the order book and fair value; `pixamarkets.go` the Pixa Markets pool; `fx.go` the currency conversion; `feed.go` the ratio; `main.go` wires them.
+`chain.go` holds the transaction building, signing and broadcast; `bigmac.go` the price file and the Big Mac price; `estimate.go` the estimate for a country without a row; `market.go` the order book and fair value; `pixamarkets.go` the Pixa Markets pool; `fx.go` the currency conversion; `feed.go` the ratio; `main.go` wires them.
