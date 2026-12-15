@@ -36,6 +36,7 @@ func main() {
 	// Big Mac
 	countryFlag := flag.String("country", "", "Country whose Big Mac price to use, as an ISO 3166 code (e.g. CH, CHE), or EUZ for the median of the euro area countries in the price file. If empty, detected from this machine's public IP.")
 	bigMacInline := flag.String("bigmac-price", "", "Pick-up price of a Big Mac observed by this witness, with its currency (e.g. \"7.30 CHF\"). Overrides --country and the price file.")
+	estimate := flag.Bool("estimate", true, "For a country or territory with no row in the price file, estimate the Big Mac price as the median of the nearest countries that have one, converted into its own currency. false = the round fails instead, as in v1.4.0 and v1.5.0.")
 	bigMacURL := flag.String("bigmac-url", defaultBigMacURL, "Price file: CSV of pick-up prices per country (country_code, currency_code, low, high, median, date). Empty = use only the copy built into this version.")
 
 	// PIXA
@@ -88,7 +89,18 @@ func main() {
 		log.Printf("Auto-detected chain_id: %s", *chainID)
 	}
 
-	// --- Big Mac source: --bigmac-price, else the price file's row for the country ---
+	// --- FX ---
+	var providers []fxProvider
+	if *fxURL != "" {
+		providers = append(providers, frankfurterFX{baseURL: *fxURL})
+	}
+	if *fxFallbackURL != "" {
+		providers = append(providers, erAPIFX{baseURL: *fxFallbackURL})
+	}
+	fx := newFXChain(*fxMaxAge, providers...)
+
+	// --- Big Mac source: --bigmac-price, else the price file's row for the
+	// country, else an estimate from its region ---
 	var bigMac func() (bigMacPrice, error)
 	if *bigMacInline != "" {
 		p, err := parsePriceSpec(*bigMacInline)
@@ -107,11 +119,12 @@ func main() {
 			log.Printf("Big Mac country: %s (from --country)", country)
 		}
 		source := &priceSource{url: *bigMacURL}
+		estimates := &estimateCache{}
 		bigMac = func() (bigMacPrice, error) {
 			// No country stands in for one that cannot be detected: the round
 			// fails and the detection is tried again at the next one.
 			if country == "" {
-				detected, err := detectCountry(geoURL)
+				detected, err := detectCountry(geoURLs...)
 				if err != nil {
 					return bigMacPrice{}, fmt.Errorf("cannot tell which country this server is in (%v): set --country or --bigmac-price", err)
 				}
@@ -125,7 +138,16 @@ func main() {
 			if origin != "" {
 				log.Printf("Big Mac prices: using the %s", origin)
 			}
-			return pickBigMacPrice(prices, country)
+			p, err := pickBigMacPrice(prices, country)
+			if err == nil || !*estimate || country == euroAreaCode {
+				return p, err
+			}
+			est, estErr := estimates.get(prices, country, fx)
+			if estErr != nil {
+				return bigMacPrice{}, fmt.Errorf("%v; %v", err, estErr)
+			}
+			log.Printf("Big Mac price: no row for %s in the price file, so %s = %s is an estimate. Report the price you pay to replace it (see the README), or set --bigmac-price", country, est.Name, est)
+			return est, nil
 		}
 	}
 
@@ -152,16 +174,6 @@ func main() {
 		log.Fatal("--token-price must not be negative")
 	}
 	*tokenCurrency = strings.ToUpper(strings.TrimSpace(*tokenCurrency))
-
-	// --- FX ---
-	var providers []fxProvider
-	if *fxURL != "" {
-		providers = append(providers, frankfurterFX{baseURL: *fxURL})
-	}
-	if *fxFallbackURL != "" {
-		providers = append(providers, erAPIFX{baseURL: *fxFallbackURL})
-	}
-	fx := newFXChain(*fxMaxAge, providers...)
 
 	names := make([]string, len(markets))
 	for i, m := range markets {

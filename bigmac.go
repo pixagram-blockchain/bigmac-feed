@@ -24,7 +24,6 @@ const (
 	// the pick-up price of one Big Mac per country, in the country's currency.
 	// See "Price data" in the README.
 	defaultBigMacURL = "https://raw.githubusercontent.com/pixagram-blockchain/bigmac-feed/main/latest.csv"
-	geoURL           = "https://ipinfo.io/json"
 
 	// euroAreaCode is accepted by --country for the euro area as a whole: the
 	// median of the euro area countries that have a row in the price file.
@@ -36,6 +35,15 @@ const (
 //
 //go:embed latest.csv
 var embeddedPrices []byte
+
+// geoURLs are the geolocation services asked, in order, for the country of
+// this machine's public IP. All are free and need no key; each answers with
+// the ISO 3166 alpha-2 code in "country_code", "countryCode" or "country".
+var geoURLs = []string{
+	"https://ipinfo.io/json",
+	"https://ipwho.is/",
+	"https://api.country.is/",
+}
 
 // euroArea lists the euro area members by ISO 3166 alpha-2 code.
 var euroArea = map[string]bool{
@@ -63,26 +71,50 @@ func normalizeCountry(code string) (string, error) {
 }
 
 // detectCountry geolocates this machine's public IP and returns its country
-// code.
-func detectCountry(geoURL string) (string, error) {
+// code, from the first service in urls that tells it.
+func detectCountry(urls ...string) (string, error) {
+	var errs []string
+	for _, u := range urls {
+		country, err := detectCountryAt(u)
+		if err == nil {
+			return country, nil
+		}
+		errs = append(errs, fmt.Sprintf("%s: %v", u, err))
+	}
+	if len(errs) == 0 {
+		return "", fmt.Errorf("geolocation: no service configured")
+	}
+	return "", fmt.Errorf("geolocation: %s", strings.Join(errs, "; "))
+}
+
+func detectCountryAt(geoURL string) (string, error) {
 	resp, err := httpClient.Get(geoURL)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("geolocation: HTTP %s", resp.Status)
+		return "", fmt.Errorf("HTTP %s", resp.Status)
 	}
 	var r struct {
-		Country string `json:"country"`
+		CountryCode  string `json:"country_code"`
+		CountryCode2 string `json:"countryCode"`
+		Country      string `json:"country"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
-		return "", fmt.Errorf("geolocation: %w", err)
+		return "", err
 	}
-	if r.Country == "" {
-		return "", fmt.Errorf("geolocation: no country in response")
+	// "country" is the code on ipinfo.io and country.is but the name on
+	// ipwho.is, so the code fields are read first and a name is skipped.
+	for _, c := range []string{r.CountryCode, r.CountryCode2, r.Country} {
+		if c == "" {
+			continue
+		}
+		if code, err := normalizeCountry(c); err == nil && code != euroAreaCode {
+			return code, nil
+		}
 	}
-	return normalizeCountry(r.Country)
+	return "", fmt.Errorf("no country code in the response")
 }
 
 // --- Big Mac price ---
@@ -225,9 +257,9 @@ func (s *priceSource) prices() (rows map[string]bigMacPrice, origin string, err 
 	return rows, "copy built into this version", nil
 }
 
-// pickBigMacPrice returns the price for country. There is no stand-in for a
-// country that has no row: another country's Big Mac is another price, so
-// the round fails and the witness is told how to state its own.
+// pickBigMacPrice returns the price file's own row for country, or the euro
+// area median for EUZ. A country without a row gets an error here; the feed
+// then estimates its price (estimate.go) unless --estimate=false.
 func pickBigMacPrice(prices map[string]bigMacPrice, country string) (bigMacPrice, error) {
 	if p, ok := prices[country]; ok {
 		return p, nil
